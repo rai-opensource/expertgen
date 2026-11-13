@@ -1,0 +1,61 @@
+{
+  "tasks": [
+    {
+      "task_description": "Push the pear from its initial position to the target area near (x=0.4, y=-0.5) on the table surface.",
+      "relevant_object_ids": [
+        1
+      ],
+      "check_success": "def check_success(env) -> torch.Tensor:\n    import torch\n    # object id for pear is assumed to be 1\n    pear_id = 1\n    \n    # Get current position of the pear, a tensor of shape (N, 3) with (x, y, z) for each env\n    current_pos = get_object_position(env, pear_id)  \n    \n    # We are concerned with the (x, y) coordinates, since the table surface is defined on x-y plane\n    current_xy = current_pos[:, :2]  \n    \n    # Define the target area center on the table as (0.4, -0.5) in meters\n    # We use make_a_tensor to ensure it is on the same device and broadcastable\n    target_xy = make_a_tensor(env, [0.45, -0.16]).unsqueeze(0)  # shape becomes (1, 2)\n    \n    # Compute the Euclidean distance in the x-y plane between the pear's current position and the target center\n    dist_xy = torch.norm(current_xy - target_xy, dim=1)  \n    \n    # Define a tolerance threshold of 0.05 m; if the pear is within 0.05 m of the target center, consider it successful\n    success = dist_xy < 0.05\n    \n    return success",
+      "rephrased_task_description": "Push the pear from its initial position so that its (x, y) coordinates on the table are within 0.05 m of (0.4, -0.5).",
+      "domain_randomize": "import torch\nimport numpy as np\n\ndef domain_randomize(env, env_ids: torch.Tensor) -> torch.Tensor:\n    # The workspace limits: assume get_workspace_limit returns proper table limits.\n    workspace_limit = get_workspace_limit(env)  # returns (min_limit, max_limit) as tensors of shape (3,)\n    N = len(env_ids)\n    success = torch.ones(N, device=env.device, dtype=torch.bool)\n    \n    # For this task, we only have one object: pear with object id 1.\n    pear_id = 1\n    \n    # Our target region on the table where we want the pear to end up (push target) is (0.4, -0.5).\n    # We want to avoid placing the pear too close to the target to ensure the initial state is not already successful.\n    target_xy = make_a_tensor(env, [0.4, -0.5])  # shape (2,)\n    tolerance = 0.05  # m\n    \n    # Sample initial candidate positions for pear in each environment.\n    # sample_position_in_workspace returns a (N,3) tensor positions.\n    candidate_pos = sample_position_in_workspace(env, workspace_limit, env_ids=env_ids)\n    \n    # Check the Euclidean (xy) distance from each candidate to the target.\n    dist_xy = torch.norm(candidate_pos[:, :2] - target_xy.unsqueeze(0), dim=1)\n    \n    # For environments where the candidate position is within tolerance of the target, reject it.\n    valid = dist_xy > tolerance\n    \n    # Use rejection sampling for environments that are not valid, up to a maximum number of trials.\n    max_trials = 10\n    trial = 0\n    while (not torch.all(valid)) and (trial < max_trials):\n        # Get indices where candidate is not valid.\n        invalid_indices = torch.nonzero(~valid, as_tuple=False).squeeze(1)\n        # Sample new positions for those environments.\n        new_pos = sample_position_in_workspace(env, workspace_limit, env_ids=invalid_indices)\n        new_dist_xy = torch.norm(new_pos[:, :2] - target_xy.unsqueeze(0), dim=1)\n        # Update the positions and validity for the indices where the new sample is valid.\n        accepted = new_dist_xy > tolerance\n        if accepted.numel() > 0:\n            # Replace positions for those indices that now have accepted samples.\n            candidate_pos[invalid_indices] = torch.where(accepted.unsqueeze(1),\n                                                         new_pos,\n                                                         candidate_pos[invalid_indices])\n            # Update the validity flags.\n            valid[invalid_indices] = accepted\n        trial += 1\n    \n    # For any environment where a valid position was not found, mark reset as unsuccessful.\n    success = success & valid\n    \n    # Add the pear to the environment only in environments with valid positions.\n    success = success & add_object_to_env(env, pear_id, candidate_pos, env_ids=env_ids)\n    \n    return success",
+      "compose_state": "def compose_state(env) -> dict[str, torch.Tensor]:\n    import torch\n    # Object id for pear\n    pear_id = 1\n\n    # Get the current position of the pear (x, y, z), shape (N, 3)\n    pear_pos = get_object_position(env, pear_id)\n    \n    # Extract the xy coordinates (since table surface is defined on the x-y plane)\n    pear_xy = pear_pos[:, :2]\n    \n    # Define target xy position for the pear: (0.4, -0.5)\n    target_xy = make_a_tensor(env, [0.4, -0.5]).unsqueeze(0)\n    # Expand target to the same batch size as pear_xy\n    target_xy = target_xy.expand(pear_xy.shape[0], -1)\n    \n    # Compute the xy error vector and distance from pear's current xy to target xy\n    pear_xy_error = pear_xy - target_xy\n    pear_to_target_distance = torch.norm(pear_xy_error, dim=1, keepdim=True)\n    \n    return {\n        \"pear_position\": pear_pos, \n        \"pear_xy_error\": pear_xy_error, \n        \"pear_to_target_distance\": pear_to_target_distance\n    }",
+      "reward_function": "def reward_function(env):\n    import torch\n    # pear's object id is 1\n    pear_id = 1\n\n    # Initialize reward tensor with zeros for each environment\n    reward = zero_rewards(env)\n\n    # Get the current position of the pear, shape (N, 3)\n    current_pos = get_object_position(env, pear_id)\n    current_xy = current_pos[:, :2]\n\n    # Define target (x, y) position using make_a_tensor on the same device as env.\n    target_xy = make_a_tensor(env, [0.4, -0.5]).unsqueeze(0)  # shape (1, 2)\n\n    # Compute Euclidean distance in the x-y plane between current pear position and target\n    dist_xy = torch.norm(current_xy - target_xy, dim=1)\n\n    # If the pear is within a 0.05 m radius of the target, consider the task successful.\n    is_success = dist_xy < 0.05\n    reward[is_success] += 10000\n\n    # Shaping reward: reward the progress moving from the initial position to the target.\n    init_pos = get_object_initial_position(env, pear_id)\n    init_xy = init_pos[:, :2]\n    init_dist = torch.norm(init_xy - target_xy, dim=1)\n\n    # Compute progress: reduction in distance from initial to current position.\n    progress = init_dist - dist_xy\n\n    # Scale the progress reward; if progress is positive, add reward, if negative, it subtracts.\n    reward += progress * 100\n\n    return reward",
+      "scripted_policy": "import torch\n\ndef scripted_policy(env):\n    # Push the pear (object_id=1) to target xy (0.4, -0.5) using iterative, state-based pushes\n    pear_id = 1\n    target_xy = make_a_tensor(env, [0.4, -0.44])\n    push_or_pull_object_to_xy(env, pear_id, target_xy)",
+      "object_manipulation_order": [
+        {
+          "object_id": 1,
+          "part_name": null,
+          "joint_name": null
+        }
+      ],
+      "scripted_policy_rl": "import torch\n\ndef scripted_policy_rl(env):\n    # Object: pear with id 1\n    pear_id = 1\n\n    # Get the current pear position (N, 3)\n    pear_pos = get_object_position(env, pear_id)  \n\n    # Use contact sampling to get a grasp/contact point on the pear using RL-based API\n    # We do not intend to pick it up, but we use this API to get a reliable contact position\n    contact_pos, contact_quat = get_contact_grasp_position_external(env, pear_id, part_name=\"\")\n\n    # Log the starting status of the pear and robot end effector\n    robot_eef_pos = get_robot_eef_position(env)\n    log_step_description(\n        env,\n        before_step={\n            \"template\": \"Pear initial position: {pear_pos}. Robot eef position: {robot_eef_pos}.\",\n            \"kwargs\": {\"pear_pos\": pear_pos, \"robot_eef_pos\": robot_eef_pos}\n        },\n        action_todo={\n            \"template\": \"Approach pear at contact position: {contact_pos} to start push.\",\n            \"kwargs\": {\"contact_pos\": contact_pos}\n        }\n    )\n\n    # Move to the contact position using the RL computed position and orientation\n    move_to(\n        env=env,\n        target_position=contact_pos,\n        target_orientation=contact_quat,\n        gripper_open=True\n    )\n\n    # Compute the push target in the x-y plane. The goal is to have the pear within 0.05 m of (0.4, -0.5).\n    # We use the pear's current z coordinate to maintain the same height during the push.\n    # Create a target_center tensor with shape (N, 3). We assume all envs share the same target x, y.\n    target_xy = make_a_tensor(env, [0.4, -0.5]).unsqueeze(0)  # shape (1, 2)\n    # Expand target_xy to match batch size\n    batch_size = pear_pos.shape[0]\n    target_xy = target_xy.expand(batch_size, -1)  \n    target_z = pear_pos[:, 2:3]  \n    target_center = torch.cat([target_xy, target_z], dim=-1)\n\n    # Compute the push vector. We only want to push in the x-y directions, so we zero out z offset.\n    push_vector = target_center - contact_pos\n    push_vector = torch.cat([push_vector[:, :2], torch.zeros((batch_size, 1), device=push_vector.device)], dim=-1)\n    # Determine the end position for pushing\n    push_end = contact_pos + push_vector\n\n    log_step_description(\n        env,\n        before_step={\n            \"template\": \"Pushing pear from contact position {contact_pos} towards {push_end} with push vector {push_vector}.\",\n            \"kwargs\": {\n                \"contact_pos\": contact_pos,\n                \"push_end\": push_end,\n                \"push_vector\": push_vector\n            }\n        },\n        action_todo={\n            \"template\": \"Push the pear towards target center (0.4, -0.5).\",\n            \"kwargs\": {}\n        }\n    )\n\n    # Execute the pushing by moving the robot's end effector along the computed push vector\n    # The gripper remains open to push without grasping.\n    move_to(\n        env=env,\n        target_position=push_end,\n        target_orientation=contact_quat,\n        gripper_open=True\n    )\n\n    # Log the status after push\n    log_step_description(\n        env,\n        after_step={\n            \"template\": \"After push, pear position is {pear_pos_after}.\",\n            \"kwargs\": {\"pear_pos_after\": get_object_position(env, pear_id)}\n        }\n    )\n"
+    }
+  ],
+  "objects": [
+    {
+      "object_name": "pear",
+      "object_description": "pear",
+      "asset_path": "ycb_fixed_v2/016_pear/textured/textured.usd",
+      "object_id": 1,
+      "articulated_object": false,
+      "num_articulations": 0
+    }
+  ],
+  "metadata": {
+    "task_description": null,
+    "object_of_interest": null,
+    "relevant_object_ids": null,
+    "object_datasets": [
+      "ycb"
+    ],
+    "extra_task_gen_inst": "generate simple pushing tasks",
+    "extra_object_gen_inst": null,
+    "object_autoadd": false,
+    "batches": 30,
+    "sync": false,
+    "task_type": "ycb_pushing_1obj",
+    "num_objects": 1,
+    "task_count": 1,
+    "iterate_all_ycb_graspable": false,
+    "iterate_all_ycb": false,
+    "iterate_all_magic_drawers": false,
+    "robot": "franka_research_3",
+    "llm_model": "o3-mini",
+    "no_use_api": false,
+    "env_api_file": "env_api_definition_grpl_corl_dev_skapi.json",
+    "skill_api_file": "minimal_skill_api.json",
+    "scripted_policy_rl_api_file": "rl_skill_api_definition_grpl_corl_dev_skapi.json",
+    "output_dir": "outputs/iv3_ycb_pushing_1obj",
+    "max_retries": 10
+  }
+}

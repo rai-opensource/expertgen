@@ -1,0 +1,203 @@
+{
+  "tasks": [
+    {
+      "task_description": "Use move_to to approach the upper_drawer_handle of object 1, call get_contact_grasp_position_external to compute the grasp pose on the handle, execute pick_rl to grasp it, then perform open_drawer_rl on the upper_drawer_joint to pull the drawer out along the +Y axis until fully open.",
+      "relevant_object_ids": [
+        1
+      ],
+      "check_success": "# return a bool tensor\n# Check if the upper drawer handle is grasped and the drawer prismatic joint is fully extended\nimport torch\n\ndef check_success(env) -> torch.Tensor:\n    obj_id = 1\n    handle_part = 'upper_drawer_handle'\n    joint_name = 'upper_drawer_joint'\n    # 1) successful grasp of the handle\n    success_grasp_handle = success_grasp(env, obj_id, part_name=handle_part)\n    # 2) maintain grasp throughout the pull\n    maintain_handle = maintain_grasp(env, obj_id, part_name=handle_part)\n    # 3) joint extension reaches its upper limit (0.15 m)\n    joint_state = get_articulated_obj_joint_state(env, obj_id, joint_name)  # (N,)\n    joint_limits = get_articulated_obj_joint_limits(env, obj_id, joint_name)  # (N, 2)\n    upper_limit = joint_limits[:, 1]\n    # allow small tolerance of 1e-3 m\n    success_open = (joint_state >= (upper_limit/2))\n    # overall success: grasp + maintain + fully open\n    return success_open",
+      "rephrased_task_description": "Grasp the 'upper_drawer_handle' of object 1 and pull the drawer out along the +Y axis until its prismatic joint 'upper_drawer_joint' reaches the maximum extension of 0.15 m",
+      "domain_randomize": "import torch\n\ndef domain_randomize(env, env_ids: torch.Tensor) -> torch.Tensor:\n    \"\"\"\n    Randomize the initial pose of the two-layer drawer (object 1) while keeping it closed.\n    The drawer handle must face the robot, and the drawer starts fully closed (joint=0).\n    \"\"\"\n    # workspace limits: ([x_min, y_min, z_min], [x_max, y_max, z_max])\n    workspace_min, workspace_max = get_workspace_limit(env)\n    N = env_ids.shape[0]\n\n    # Initialize success flags for each env\n    success = torch.ones(N, device=env.device, dtype=torch.bool)\n\n    # Object 1: two layer drawer iphone with link (relevant)\n    obj_id = 1\n\n    # Sample a random pose facing the robot\n    # rotation as Euler angles (roll, pitch, yaw) so that handle faces robot\n    rotation = sample_orientation_facing_towards_robot(env, env_ids=env_ids)  # (N,3)\n\n    # Sample position in workspace\n    position = sample_position_in_workspace(\n        env,\n        workspace_limit=(workspace_min, workspace_max),\n        env_ids=env_ids\n    )  # (N,3)\n\n    # Check within workspace and no collision\n    within_ws = check_within_workspace(env, obj_id, position, env_ids=env_ids)  # (N,)\n    no_coll = check_no_collision(env, obj_id, position, env_ids=env_ids)        # (N,)\n    valid_place = within_ws & no_coll\n\n    # Joint states: keep drawer closed at 0.0 extension\n    joint_states = {\n        \"upper_drawer_joint\": torch.zeros(N, device=env.device)\n    }\n\n    # Attempt to add object\n    add_ok = add_object_to_env(\n        env,\n        obj_id,\n        position,\n        env_ids=env_ids,\n        rotation=rotation,\n        joint_states=joint_states\n    )  # (N,)\n\n    # Update overall success\n    success &= (valid_place & add_ok)\n\n    return success",
+      "compose_state": "def compose_state(env) -> dict[str, torch.Tensor]:\n    # Get object manipulation order to determine handle and joint names\n    obj_id = 1\n    handle_part = \"upper_drawer_handle\"\n    joint_name = \"upper_drawer_joint\"\n    \n    # Get the robot's state\n    robot_eef = get_robot_eef_position(env)\n    robot_joint_positions = get_robot_joint_positions(env)\n    \n    # Get the state of the drawer handle (position and rotation)\n    handle_pos = get_articulated_obj_part_pos(env, obj_id, handle_part)\n    handle_rot = get_articulated_obj_part_rotation(env, obj_id, handle_part)\n\n    # Get other drawer states\n    drawer_joint_state = get_articulated_obj_joint_state(env, obj_id, joint_name)\n\n    # Compute relational states\n    eef_to_handle_dist = distance(robot_eef, handle_pos)\n    grasping_handle = is_grasping_object(env, obj_id, handle_part)\n    \n    # Compose the state dictionary with relevant RL privileged information\n    return {\n        \"eef_to_handle_dist\": eef_to_handle_dist,          # dist from gripper to handle (N, )\n        \"drawer_joint_state\": drawer_joint_state,           # joint displacement of drawer (N, )\n        \"is_grasping_handle\": grasping_handle,              # if handle is grasped (N, )\n        \"drawer_handle_position\": handle_pos,               # position of the handle (N, 3)\n        \"drawer_handle_rotation\": handle_rot,               # rotation of the handle (N, 4)\n    }",
+      "reward_function": "def reward_function(env):\n    import torch\n    # Initialize zero rewards for each batched environment.\n    reward = zero_rewards(env)\n    \n    # Object id for the two-layer drawer iPhone with link is 1.\n    object_id = 1\n    \n    # Check if the robot is successfully grasping the handle.\n    grasp_success = success_grasp(env, object_id, \"upper_drawer_handle\")\n    \n    # Get current joint displacement for the upper_drawer_joint.\n    joint_disp = get_articulated_obj_joint_state(env, object_id, \"upper_drawer_joint\")\n    \n    # Reward for grasping the handle\n    reward = reward + 100.0 * grasp_success.float()\n    \n    # Shaping reward for pulling the drawer open when the handle is grasped:\n    # Provide a continuous reward that scales with the joint displacement,\n    # normalized by the target of 0.14 m (clamped between 0 and 1).\n    progress = torch.clamp(joint_disp / 0.14, min=0.0, max=1.0)\n    reward = reward + 1000.0 * progress * grasp_success.float()\n    \n    # Add a significant bonus when the drawer is pulled open by at least 0.14 m and the handle is grasped.\n    final_bonus = 10000.0 * ((joint_disp >= 0.14) & grasp_success).float()\n    reward = reward + final_bonus\n    \n    # If the robot is not yet grasping the handle, reward approach behavior.\n    # Obtain the robot's end effector position.\n    eef_pos = get_robot_eef_position(env)\n    # Obtain the position of the upper_drawer_handle.\n    handle_pos = get_articulated_obj_part_pos(env, object_id, \"upper_drawer_handle\")\n    # Compute Euclidean distance between robot end effector and the handle.\n    # Assuming the batched dimension is the first one.\n    dist = torch.norm(eef_pos - handle_pos, dim=1)\n    # If the distance is greater than a threshold (say 0.1m), no extra reward; otherwise a proportional bonus.\n    approach_bonus = 50.0 * torch.clamp(0.1 - dist, min=0.0)\n    # Only add approach bonus when not yet grasping.\n    reward = reward + approach_bonus * (~grasp_success).float()\n    \n    return reward",
+      "scripted_policy": "def scripted_policy(env):\n    obj_id = 1\n    open_drawer(env, obj_id)",
+      "object_manipulation_order": [
+        {
+          "object_id": 1,
+          "part_name": "upper_drawer_handle",
+          "joint_name": "upper_drawer_joint"
+        }
+      ],
+      "scripted_policy_rl": "def scripted_policy_rl(env):\n    # object and part identifiers\n    obj_id = 1\n    handle_part = 'upper_drawer_handle'\n    # 1) compute a grasp pose for the drawer handle\n    grasp_pos, grasp_ori = get_contact_grasp_position_external(env, object_id=obj_id, part_name=handle_part)\n    # 2) move to the grasp pose with the gripper open\n    move_to(env, target_position=grasp_pos, target_orientation=grasp_ori, gripper_open=True)\n    # 3) execute the RL-based drawer opening skill\n    open_drawer_rl(env, external_id=obj_id)\n"
+    }
+  ],
+  "objects": [
+    {
+      "object_name": "two layer drawer iphone with link",
+      "object_category": "magic_drawer",
+      "object_description": "Magic drawer variant: two layer drawer iphone with link",
+      "part_description": [
+        {
+          "label": "frame",
+          "desc": "The object part, named 'frame', is a rectangular box with a smooth surface. It is black in color, likely made of plastic or metal, and is part of a two-layer drawer unit meant for holding items such as an iPhone. Its design is functional, providing a sturdy and sleek storage solution.",
+          "shape": "rectangular box",
+          "material": "plastic or metal",
+          "bbox_desc": "0.3m long, 0.3m wide, and 0.2m tall.",
+          "color_desc": null,
+          "pattern": "smooth",
+          "texture": null,
+          "name": "frame",
+          "joints": null,
+          "bbox": [
+            [
+              -0.1503546474579031,
+              -0.03337373906116501,
+              -0.006853559985756874
+            ],
+            [
+              0.1612758426073248,
+              0.22261692160110488,
+              0.18304070830345154
+            ]
+          ],
+          "color": "black",
+          "size": null
+        },
+        {
+          "label": "upper_drawer",
+          "desc": "The upper_drawer is a rectangular, low-profile component of the two-layer drawer system designed for iPhone accessories. Made from black plastic, it features a smooth, solid surface without any patterns. This drawer serves as a functional storage solution, fitting seamlessly into the overall design of the drawer unit.",
+          "shape": "rectangular with low profile",
+          "material": "plastic or similar synthetic material",
+          "bbox_desc": "0.3m long, 0.3m wide, and 6.2cm tall.",
+          "color_desc": null,
+          "pattern": "solid color, no visible patterns",
+          "texture": null,
+          "name": "upper_drawer",
+          "joints": null,
+          "bbox": [
+            [
+              -0.14129468188470254,
+              -0.03546602155581141,
+              0.08295256644487381
+            ],
+            [
+              0.14917064593022708,
+              0.2216144750596585,
+              0.14505085349082947
+            ]
+          ],
+          "color": "black",
+          "size": null
+        },
+        {
+          "label": "upper_drawer_handle",
+          "desc": "The upper_drawer_handle is a rectangular prism-shaped handle made of black plastic. It has a solid color without any visible patterns. This handle is part of the two layer drawer design intended for use with an iPhone.",
+          "shape": "rectangular prism",
+          "material": "plastic",
+          "bbox_desc": "0.2m long, 2.6cm wide, and 2.0cm tall.",
+          "color_desc": null,
+          "pattern": "solid",
+          "texture": null,
+          "name": "upper_drawer_handle",
+          "joints": null,
+          "bbox": [
+            [
+              -0.07999999859428068,
+              -0.033000005297752655,
+              0.10499999485909936
+            ],
+            [
+              0.07999999960932479,
+              -0.006999993808177731,
+              0.12499999441206452
+            ]
+          ],
+          "color": "black",
+          "size": null
+        }
+      ],
+      "joint_description": [
+        {
+          "desc": null,
+          "limit_desc": null,
+          "name": "base_to_frame",
+          "type": "fixed",
+          "parent": "/two_layer_drawer_with_link/base",
+          "child": "/two_layer_drawer_with_link/frame",
+          "limit": null,
+          "attributes": {}
+        },
+        {
+          "desc": null,
+          "limit_desc": null,
+          "name": "root_joint",
+          "type": "fixed",
+          "parent": "None",
+          "child": "None",
+          "limit": null,
+          "attributes": {}
+        },
+        {
+          "desc": null,
+          "limit_desc": null,
+          "name": "upper_drawer_joint",
+          "type": "prismatic",
+          "parent": "/two_layer_drawer_with_link/frame",
+          "child": "/two_layer_drawer_with_link/upper_drawer",
+          "limit": null,
+          "attributes": {
+            "drive:linear:physics:damping": "0.0",
+            "drive:linear:physics:maxForce": "0.10000000149011612",
+            "drive:linear:physics:stiffness": "0.0",
+            "physics:axis": "Y",
+            "physics:lowerLimit": "0.0",
+            "physics:upperLimit": "0.15000000596046448"
+          }
+        },
+        {
+          "desc": null,
+          "limit_desc": null,
+          "name": "upper_drawer_handle_joint",
+          "type": "fixed",
+          "parent": "/two_layer_drawer_with_link/upper_drawer",
+          "child": "/two_layer_drawer_with_link/upper_drawer_handle",
+          "limit": null,
+          "attributes": {}
+        }
+      ],
+      "asset_path": "usd/two_layer_drawer_iphone_with_link/two_layer_drawer_iphone_with_link.usd",
+      "object_id": 1,
+      "articulated_object": true,
+      "num_articulations": 1,
+      "articulated_joint_names": [
+        "upper_drawer_joint"
+      ],
+      "joint_attributes": {
+        "upper_drawer_joint": {
+          "drive:linear:physics:damping": "0.0",
+          "drive:linear:physics:maxForce": "0.10000000149011612",
+          "drive:linear:physics:stiffness": "0.0",
+          "physics:axis": "Y",
+          "physics:lowerLimit": "0.0",
+          "physics:upperLimit": "0.15000000596046448"
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "task_description": null,
+    "object_of_interest": null,
+    "relevant_object_ids": null,
+    "object_datasets": [
+      "magic_drawer"
+    ],
+    "extra_task_gen_inst": "You have to use get_contact_grasp_position_external to determine where to grasp for scripted rl policy; you have to use rl skills like pick_rl or open_drawer_rl after move to the grasp point given by get_contact_grasp_position_external function, you also have to use move_to from scripted policy to move to the grasp point,",
+    "extra_object_gen_inst": null,
+    "object_autoadd": true,
+    "batches": 6,
+    "sync": false,
+    "task_type": "open_drawer",
+    "num_objects": 1,
+    "task_count": 1,
+    "iterate_all_ycb_graspable": false,
+    "iterate_all_magic_drawers": true,
+    "robot": "franka_research_3",
+    "llm_model": "o4-mini",
+    "no_use_api": false,
+    "env_api_file": "env_api_definition_grpl_corl_dev_skapi.json",
+    "skill_api_file": "skill_api_definition_grpl_corl_dev_skapi.json",
+    "scripted_policy_rl_api_file": "rl_skill_api_definition_grpl_corl_dev_skapi.json",
+    "output_dir": "outputs/task_magic_drawer",
+    "max_retries": 3
+  }
+}

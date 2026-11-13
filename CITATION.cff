@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use ExpertGen, please cite the paper."
+title: "ExpertGen: Scalable Sim-to-Real Expert Policy Learning from Imperfect Behavior Priors"
+type: software
+version: 0.1.0
+date-released: 2026-11-13
+url: https://arxiv.org/abs/2603.15956
+authors:
+  - family-names: Xu
+    given-names: Zifan
+  - family-names: Gong
+    given-names: Ran
+  - family-names: Minniti
+    given-names: Maria Vittoria
+  - family-names: Sivakumar
+    given-names: Kausik
+  - family-names: Gundogdu
+    given-names: Ahmet Salih
+  - family-names: Rosen
+    given-names: Eric
+  - family-names: Yan
+    given-names: Riedana
+  - family-names: Kusnur
+    given-names: Tushar
+  - family-names: Wang
+    given-names: Zixing
+  - family-names: Deng
+    given-names: Di
+  - family-names: Stone
+    given-names: Peter
+  - family-names: Zhang
+    given-names: Xiaohan
+  - family-names: Schmeckpeper
+    given-names: Karl

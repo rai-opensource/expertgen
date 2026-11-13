@@ -1,0 +1,69 @@
+{
+  "tasks": [
+    {
+      "task_description": "Grasp the strawberry from the table, lift it by at least 20 cm, and place it on the table within 5 cm of the bowl. Release the strawberry so it is no longer grasped.",
+      "relevant_object_ids": [
+        1,
+        2
+      ],
+      "check_success": "def check_success(env) -> torch.Tensor:\n    import torch\n    strawberry_id = 2\n    bowl_id = 1\n\n    # Current poses\n    strawberry_pos = get_object_position(env, strawberry_id)   # (N,3)\n    bowl_pos = get_object_position(env, bowl_id)         # (N,3)\n\n    # Near bowl in XY within 3 cm\n    xy_dist = torch.linalg.norm(strawberry_pos[:, :2] - bowl_pos[:, :2], dim=-1)\n    near_bowl_xy = xy_dist <= 0.03\n\n    # On top: z of strawberry greater than bowl z\n    above_bowl = strawberry_pos[:, 2] > (bowl_pos[:, 2] - 0.02)\n\n    # Must be released (not grasped)\n    not_grasped = ~is_grasping_object(env, strawberry_id, part_name='')\n\n    # Success: near and above bowl, and released (final state only)\n    return near_bowl_xy & above_bowl & not_grasped",
+      "rephrased_task_description": "Pick up the strawberry, lift at least 20 cm, then place it on the table within 5 cm of the bowl and release it.",
+      "domain_randomize": "import torch\n\ndef domain_randomize(env, env_ids: torch.Tensor) -> torch.Tensor:\n    workspace_limit = get_workspace_limit(env)\n    N = len(env_ids)\n    success = torch.ones(N, device=env.device, dtype=torch.bool)\n\n    bowl_id = 1\n    strawberry_id = 2\n\n    # Place bowl randomly on table\n    bowl_pos = sample_position_in_workspace(env, workspace_limit, env_ids=env_ids)\n    bowl_pos[:, 2] = 0.0\n    success = success & add_object_to_env(env, bowl_id, bowl_pos, env_ids=env_ids)\n\n    # Place strawberry randomly on table\n    strawberry_pos = sample_position_in_workspace(env, workspace_limit, env_ids=env_ids)\n    strawberry_pos[:, 2] = 0.0\n    success = success & add_object_to_env(env, strawberry_id, strawberry_pos, env_ids=env_ids)\n\n    return success",
+      "compose_state": "def compose_state(env) -> dict[str, torch.Tensor]:\n    import torch\n    strawberry_id = 2\n    bowl_id = 1\n\n    strawberry_pos = get_object_position(env, strawberry_id)\n    strawberry_init = get_object_initial_position(env, strawberry_id)\n    bowl_pos = get_object_position(env, bowl_id)\n\n    lift_distance = strawberry_pos[:, 2] - strawberry_init[:, 2]\n    grasped = is_grasping_object(env, strawberry_id, part_name='')\n    eef_to_strawberry = object_to_robot_eef_distance(env, strawberry_id)\n    xy_dist_to_bowl = torch.linalg.norm(strawberry_pos[:, :2] - bowl_pos[:, :2], dim=-1)\n\n    return {\n        \"strawberry_pos\": strawberry_pos,\n        \"strawberry_init\": strawberry_init,\n        \"bowl_pos\": bowl_pos,\n        \"lift_distance\": lift_distance,\n        \"strawberry_grasped\": grasped,\n        \"eef_to_strawberry\": eef_to_strawberry,\n        \"strawberry_to_bowl_xy_dist\": xy_dist_to_bowl\n    }",
+      "reward_function": "def reward_function(env):\n    import torch\n    strawberry_id = 2\n    bowl_id = 1\n\n    r = zero_rewards(env)\n\n    # Read state\n    grasped = is_grasping_object(env, strawberry_id, part_name='')\n    strawberry_pos = get_object_position(env, strawberry_id)\n    strawberry_init = get_object_initial_position(env, strawberry_id)\n    bowl_pos = get_object_position(env, bowl_id)\n\n    # Lifting shaping\n    lift = torch.clamp(strawberry_pos[:, 2] - strawberry_init[:, 2], min=0.0)\n\n    # Distances\n    xy_dist = torch.linalg.norm(strawberry_pos[:, :2] - bowl_pos[:, :2], dim=-1)\n    on_table = strawberry_pos[:, 2] <= 0.05\n\n    # Shaping: encourage grasp, lift, and moving near the bowl\n    r[grasped] += 100.0\n    r[grasped] += 10.0 * lift[grasped]\n\n    # Encourage proximity in XY; stronger when near table\n    r += 2.0 * torch.exp(-20.0 * xy_dist)\n    r[on_table] += 3.0 * torch.exp(-40.0 * xy_dist[on_table])\n\n    # Bonus for good lift achieved (>= 20 cm) while still grasped (so we don't drop too early)\n    good_lift = (strawberry_pos[:, 2] - strawberry_init[:, 2]) >= 0.20\n    r[grasped & good_lift] += 500.0\n\n    # Release bonus when correctly placed: within 5 cm in XY, on table, and released\n    released = ~grasped\n    near_bowl = (xy_dist <= 0.05) & on_table\n    r[released & near_bowl] += 10000.0\n\n    return r",
+      "scripted_policy": "def scripted_policy(env):\n    import torch\n    strawberry_id = 2\n    bowl_id = 1\n\n    # 1) Pick the strawberry\n    pick(env, strawberry_id)\n\n    # 2) Lift to 25 cm above initial height\n    init_strawberry = get_object_initial_position(env, strawberry_id)  # (N,3)\n    lift_offset = torch.tensor([0.0, 0.0, 0.18], device=init_strawberry.device).reshape(1, 3)\n    lifted_pos = init_strawberry + lift_offset\n    move_to(env, lifted_pos, target_orientation=None, gripper_open=False)\n    bowl_position = get_object_position(env, bowl_id)\n    target_position = bowl_position.clone()\n    place(env, target_position)\n",
+      "object_manipulation_order": [
+        {
+          "object_id": 2,
+          "part_name": null,
+          "joint_name": null
+        },
+        {
+          "object_id": 1,
+          "part_name": null,
+          "joint_name": null
+        }
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "object_name": "bowl",
+      "object_description": "bowl",
+      "asset_path": "ycb_fixed_v2/024_bowl/textured/textured.usd",
+      "object_id": 1,
+      "articulated_object": false,
+      "num_articulations": false
+    },
+    {
+      "object_name": "strawberry",
+      "object_description": "strawberry",
+      "asset_path": "ycb_fixed_v2/012_strawberry/textured/textured.usd",
+      "object_id": 2,
+      "articulated_object": false,
+      "num_articulations": false
+    }
+  ],
+  "metadata": {
+    "task_description": null,
+    "object_of_interest": null,
+    "relevant_object_ids": null,
+    "object_datasets": [
+      "ycb"
+    ],
+    "extra_task_gen_inst": "Place strawberry on table within 5 cm of bowl and release.",
+    "extra_object_gen_inst": null,
+    "object_autoadd": false,
+    "batches": 50,
+    "sync": false,
+    "task_type": "pick_and_place",
+    "num_objects": 2,
+    "task_count": 1,
+    "robot": "franka_research_3",
+    "llm_model": "o3-mini",
+    "no_use_api": false,
+    "env_api_file": "env_api_definition_grpl_corl_dev_skapi.json",
+    "skill_api_file": "skill_api_definition_grpl_corl_dev_skapi.json",
+    "output_dir": "outputs/ycb_pick_and_place_strawberry_near_bowl"
+  }
+}

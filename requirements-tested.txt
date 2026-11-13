@@ -1,0 +1,10 @@
+# Observed in the Linux Isaac Sim 5.1 validation environment.
+torch==2.7.0
+numpy==1.26.0
+gymnasium==1.2.0
+tensordict==0.9.0
+omegaconf==2.3.0
+tensorboard==2.20.0
+wandb==0.22.2
+trimesh==4.5.1
+pyjson5==2.0.0

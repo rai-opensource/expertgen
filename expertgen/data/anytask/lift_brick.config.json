@@ -1,0 +1,55 @@
+{
+  "tasks": [
+    {
+      "task_description": "Grasp the soft_brick from the table and lift it upward by 20 cm, holding it steady without placing it down.",
+      "relevant_object_ids": [
+        1
+      ],
+      "check_success": "def check_success(env) -> torch.Tensor:\n    import torch\n    # Object id for soft_brick\n    soft_brick_id = 1\n    \n    # Check if robot is still grasping the soft_brick\n    is_grasped = is_grasping_object(env, soft_brick_id, part_name='')\n    \n    # Get the current position and initial position (batched tensor of shape (N, 3)) of the soft_brick\n    current_pos = get_object_position(env, soft_brick_id)\n    initial_pos = get_object_initial_position(env, soft_brick_id)\n    \n    # Compute the lift distance in the upward (z) direction\n    lift_distance = current_pos[:, 2] - initial_pos[:, 2]\n    \n    # Check if the soft_brick has been lifted upward by at least 20 cm (0.20 m) and is above the table (z > 0)\n    lifted = (lift_distance >= 0.20) & (current_pos[:, 2] > 0)\n    \n    # The task is successful if the soft_brick is grasped and lifted by 20 cm\n    return is_grasped & lifted",
+      "rephrased_task_description": "Grasp the soft_brick from the table and lift it upward by at least 20 cm, ensuring that the soft_brick is held steadily without being dropped.",
+      "domain_randomize": "import torch\nimport numpy as np\n\ndef domain_randomize(env, env_ids: torch.Tensor) -> torch.Tensor:\n    # Get workspace limits: assume workspace as defined [x: 0.15, 0.65], [y: -0.68, -0.2], z is table top at 0.0\n    workspace_limit = get_workspace_limit(env)\n    N = len(env_ids)  # number of environments to reset\n    # Initialize success flag for each environment\n    success = torch.ones(N, device=env.device, dtype=torch.bool)\n    \n    # For this task, only the soft_brick is relevant.\n    soft_brick_id = 1\n    \n    # Sample a random position within the workspace (x, y, and z might be sampled)\n    pos = sample_position_in_workspace(env, workspace_limit, env_ids=env_ids)\n    # Override the z coordinate to be on the table (assumed table top at z=0)\n    pos[:, 2] = 0.0\n    \n    # Ensuring the initial state is not already lifted (i.e. the soft_brick is not above the table)\n    # In this case, the soft_brick is exactly on the table so the task is not yet completed.\n    success = success & add_object_to_env(env, soft_brick_id, pos, env_ids=env_ids)\n    \n    return success",
+      "compose_state": "def compose_state(env) -> dict[str, torch.Tensor]:\n    # soft_brick object id\n    soft_brick_id = 1\n\n    # Get the current position and initial position of the soft_brick (shape: [N, 3])\n    soft_brick_current_pos = get_object_position(env, soft_brick_id)\n    soft_brick_initial_pos = get_object_initial_position(env, soft_brick_id)\n    \n    # Compute the lift distance: difference in z-coordinate (shape: [N,])\n    lift_distance = soft_brick_current_pos[:, 2] - soft_brick_initial_pos[:, 2]\n    \n    # Check if the robot is currently grasping the soft_brick (boolean tensor, shape: [N,])\n    soft_brick_grasped = is_grasping_object(env, soft_brick_id, part_name='')\n    \n    # Compute the distance between robot's end effector and the soft_brick (shape: [N,])\n    eef_to_soft_brick = object_to_robot_eef_distance(env, soft_brick_id)\n    \n    # Compose state dictionary containing relevant state information for RL\n    state = {\n        \"soft_brick_current_pos\": soft_brick_current_pos,\n        \"soft_brick_initial_pos\": soft_brick_initial_pos,\n        \"soft_brick_lift_distance\": lift_distance,\n        \"soft_brick_grasped\": soft_brick_grasped,\n        \"eef_to_soft_brick\": eef_to_soft_brick\n    }\n    return state",
+      "reward_function": "def reward_function(env):\n    import torch\n    # object id for the soft_brick\n    soft_brick_id = 1\n\n    # start with a zero reward tensor\n    reward = zero_rewards(env)\n\n    # Check if the robot is currently grasping the soft_brick (vectorized boolean tensor)\n    is_grasped = is_grasping_object(env, soft_brick_id, part_name='')\n\n    # Base reward for successfully grasping the soft_brick\n    reward[is_grasped] += 100.0\n\n    # Get the current and initial positions of the soft_brick\n    current_pos = get_object_position(env, soft_brick_id)  # shape (N, 3)\n    init_pos = get_object_initial_position(env, soft_brick_id)  # shape (N, 3)\n\n    # Compute the lift distance (only in the upward z direction)\n    lift_distance = current_pos[:, 2] - init_pos[:, 2]\n\n    # Shaping reward: if grasped, provide incremental reward proportional to the lift distance (only positive contribution)\n    positive_lift = torch.clamp(lift_distance, min=0.0)\n    reward[is_grasped] += 10.0 * positive_lift[is_grasped]\n\n    # Bonus reward when the soft_brick is lifted upward by at least 20cm and is above the table (z > 0), and still grasped\n    lifted_condition = (lift_distance >= 0.20) & (current_pos[:, 2] > 0)\n    reward[is_grasped & lifted_condition] += 10000.0\n\n    return reward",
+      "scripted_policy": "def scripted_policy(env):\n    import torch\n    \n    # Object id for soft_brick\n    soft_brick_id = 1\n\n    # Step 1: Pick up the soft_brick. This skill will grasp the soft_brick and lift it with an internally defined distance.\n    pick(env, soft_brick_id)\n\n    # Step 2: Compute the target position for lifting.\n    # We want to ensure the soft_brick is lifted upward by at least 20 cm relative to its initial position.\n    # Get the initial position of the soft_brick (batched tensor of shape (N, 3)).\n    initial_soft_brick_pos = get_object_initial_position(env, soft_brick_id)\n    \n    # Define a lift offset of 0.25 m (25 cm) to ensure it meets the 20 cm requirement.\n    lift_offset = torch.tensor([0.0, 0.0, 0.25], device=initial_soft_brick_pos.device).reshape(1, 3)\n    \n    # Broadcast the lift offset and add to the initial soft_brick position\n    target_pos = initial_soft_brick_pos + lift_offset\n\n    # Step 3: Move the robot's end effector to the target position while keeping the gripper closed.\n    move_to(env, target_pos, target_orientation=None, gripper_open=False)\n\n    # Step 4: Ensure the gripper remains closed to keep a firm grasp.\n    close_gripper(env)\n",
+      "object_manipulation_order": [
+        {
+          "object_id": 1,
+          "part_name": null,
+          "joint_name": null
+        }
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "object_name": "soft_brick",
+      "object_description": "soft_brick",
+      "asset_path": "ycb_fixed_v2/061_foam_brick/textured/textured.usd",
+      "object_id": 1,
+      "articulated_object": false,
+      "num_articulations": false
+    }
+  ],
+  "metadata": {
+    "task_description": null,
+    "object_of_interest": null,
+    "relevant_object_ids": null,
+    "object_datasets": [
+      "ycb"
+    ],
+    "extra_task_gen_inst": "No placing action needed.",
+    "extra_object_gen_inst": null,
+    "object_autoadd": false,
+    "batches": 50,
+    "sync": false,
+    "task_type": "lifting_object",
+    "num_objects": 1,
+    "task_count": 2,
+    "robot": "franka_research_3",
+    "llm_model": "o3-mini",
+    "no_use_api": false,
+    "env_api_file": "env_api_definition_grpl_corl_dev_skapi.json",
+    "skill_api_file": "skill_api_definition_grpl_corl_dev_skapi.json",
+    "output_dir": "outputs/ycb_lifting_object_1obj_skapi"
+  }
+}

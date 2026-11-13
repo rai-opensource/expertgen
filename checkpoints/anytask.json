@@ -1,0 +1,49 @@
+{
+  "format_version": 1,
+  "horizon": 16,
+  "action_dim": 10,
+  "observation_shapes": {
+    "eef_pose": [
+      1,
+      16
+    ],
+    "joint_pos": [
+      1,
+      9
+    ],
+    "obj_positions": [
+      1,
+      6
+    ],
+    "obj_rotations_6d": [
+      1,
+      12
+    ],
+    "articulated_root_pos": [
+      1,
+      3
+    ],
+    "articulated_root_rot_6d": [
+      1,
+      6
+    ],
+    "articulated_joint_pos": [
+      1,
+      1
+    ],
+    "task_index": [
+      1
+    ]
+  },
+  "source": "zifanxu/8tasks-robotiq/diffpo_98xxj26s:v4",
+  "source_sha256": "33a626350206300eeca3d9ddf035088f1ea9c5e7a3f36473a72991a6b37075f5",
+  "torch_version": "2.7.0+cu128",
+  "parity_max_absolute_errors": {
+    "cpu/batch_1": 0.0,
+    "cpu/batch_3": 0.0,
+    "cpu/batch_8": 0.0,
+    "cuda:0/batch_1": 1.3113021850585938e-06,
+    "cuda:0/batch_3": 4.0531158447265625e-06,
+    "cuda:0/batch_8": 2.592802047729492e-06
+  }
+}
